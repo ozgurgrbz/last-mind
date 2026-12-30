@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Last Mind: humans against the machine</title>
+<style>
+:root{color-scheme:light;--bg:#eef0f4;--ink:#161a2b;--soft:#5a607a;--a:#dfe3ec;--b:#aeb6c9;--human:#b23a55;--ai:#0b6f80;--mark:#d99a1e}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d1020;--ink:#eceefa;--soft:#a3a9c4;--a:#c9cede;--b:#8d96b0;--human:#f07b93;--ai:#4fd0e0;--mark:#ffc44d}}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:1rem}
+h1{font:600 2.4rem Georgia,serif;margin:0}
+.sub{color:var(--soft);margin:0 0 1rem}
+#board{display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);aspect-ratio:1;border:3px solid var(--ink)}
+.sq{position:relative;border:0;padding:6%;min-width:0;min-height:0;background:var(--a);cursor:pointer}
+.sq.d{background:var(--b)}
+.sq.last{box-shadow:inset 0 0 0 3px var(--mark)}
+.sq.sel{background:var(--mark)}
+.sq.go::after{content:"";position:absolute;inset:38%;border-radius:50%;background:#161a2bbb}
+.sq svg{width:100%;height:100%;display:block;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.h{stroke:#8f1f3c;background:#fff;border-radius:50%}
+.m{stroke:#7ff0ff;background:#111a33;border-radius:18%}
+.row{display:flex;flex-wrap:wrap;gap:.5rem;margin:.7rem 0}
+select,.btn{font:inherit;padding:.45rem .7rem;border:1px solid var(--soft);border-radius:.4rem;background:var(--bg);color:var(--ink)}
+#status{font-weight:700;min-height:1.5rem}
+#lost{color:var(--soft);font-size:.9rem;min-height:3rem}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;padding:.3rem;border-bottom:1px solid var(--b)}
+th:nth-child(2){color:var(--human)}th:nth-child(3){color:var(--ai)}
+</style>
+</head>
+<body>
+<main>
+<h1>Last Mind</h1>
+<p class="sub">Capture the machine’s Core before it takes your Brain.</p>
+<p id="status" role="status"></p>
+<div id="board"></div>
+<div class="row">
+  <select id="mode" aria-label="Opponent"><option value="ai">Play the AI</option><option value="two">Two players</option></select>
+  <select id="level" aria-label="AI level"><option value="1">Easy</option><option value="2" selected>Medium</option><option value="4">Hard</option></select>
+  <select id="promo" aria-label="Evolve into"><option value="q">Evolve: Heart / Reactor</option><option value="r">Evolve: Arm / Claw</option><option value="b">Evolve: Eye / Camera</option><option value="n">Evolve: Leg / Drone</option></select>
+  <button class="btn" id="undo">Undo</button><button class="btn" id="reset">New game</button>
+</div>
+<p id="lost"></p>
+<h2>The pieces</h2>
+<table id="legend"><tr><th>Moves like</th><th>Human (White)</th><th>AI (Black)</th></tr></table>
+<h2>Rules</h2>
+<ul>
+<li>Pieces move as in chess. Humans move first.</li>
+<li>Win by <b>capturing</b> the Brain or Core. There is no check or checkmate, and no warning.</li>
+<li>A Cell or Bot reaching the far side evolves into the piece you chose.</li>
+<li>No castling or en passant.</li>
+<li>Draws: the same position three times, 50 moves each without a capture or Cell/Bot move, or no legal move.</li>
+</ul>
+</main>
+<script>
+const NAMES = {k:["Brain","Core","King"],q:["Heart","Reactor","Queen"],r:["Arm","Claw","Rook"],b:["Eye","Camera","Bishop"],n:["Leg","Drone","Knight"],p:["Cell","Bot","Pawn"]};
+const ICONS = {
+ K:"M12 5C9 2 4 5 6 8C2 10 4 15 7 15C7 19 11 20 12 18C13 20 17 19 17 15C20 15 22 10 18 8C20 5 15 2 12 5V18",
+ Q:"M12 20C2 13 2 5 8 5Q11 5 12 8Q13 5 16 5C22 5 22 13 12 20",
+ R:"M3 18H9Q13 14 16 18H20V12H16V6L13 4L11 7L13 9V12Q8 9 3 12Z",
+ B:"M2 12Q12 2 22 12Q12 22 2 12M12 9a3 3 0 1 0 .1 0",
+ N:"M8 3H14L13 11L16 17L21 18V21H12L8 12Z",
+ P:"M12 3a9 9 0 1 0 .1 0M10 9a3 3 0 1 0 .1 0M16 15h.1M8 17h.1",
+ k:"M12 2L22 12L12 22L2 12ZM12 8L16 12L12 16L8 12Z",
+ q:"M12 10a2 2 0 1 0 .1 0M2 12C2 6 22 6 22 12S2 18 2 12M7 3C12 0 22 18 17 21S2 6 7 3",
+ r:"M12 22V15M8 15H16M9 15C3 12 4 5 10 3L8 8L11 12M15 15C21 12 20 5 14 3L16 8L13 12",
+ b:"M3 7H8L10 4H15L17 7H21V19H3ZM12 9a4 4 0 1 0 .1 0",
+ n:"M9 10H15V15H9ZM9 10L5 6M15 10L19 6M9 15L5 19M15 15L19 19M2 6H8M16 6H22M2 19H8M16 19H22",
+ p:"M5 8H19V20H5ZM12 8V4M11 3h2M9 13h.1M15 13h.1M9 17H15M2 12V16M22 12V16"};
+const VAL = {p:100,n:300,b:320,r:500,q:900,k:20000};
+const DIRS = {r:[[1,0],[-1,0],[0,1],[0,-1]],b:[[1,1],[1,-1],[-1,1],[-1,-1]],n:[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]]};
+DIRS.q = DIRS.k = DIRS.r.concat(DIRS.b);
+const $ = id => document.getElementById(id);
+let S, sel, past;
+
+// White (human) pieces are upper case, Black (AI) lower case. Square 0 is a8.
+const side = p => p === p.toUpperCase() ? 0 : 1;
+
+function moves(b, turn){
+  const out = [];
+  for (let i = 0; i < 64; i++){
+    const p = b[i];
+    if (!p || side(p) !== turn) continue;
+    const t = p.toLowerCase(), r = i >> 3, c = i & 7;
+    if (t === "p"){
+      const f = turn ? 1 : -1, y = r + f;
+      if (y < 0 || y > 7) continue;
+      if (!b[y*8+c]){
+        out.push([i, y*8+c]);
+        if (r === (turn ? 1 : 6) && !b[(y+f)*8+c]) out.push([i, (y+f)*8+c]);
+      }
+      for (const x of [c-1, c+1]) if (x >= 0 && x < 8 && b[y*8+x] && side(b[y*8+x]) !== turn) out.push([i, y*8+x]);
+      continue;
+    }
+    const slide = "qrb".includes(t);
+    for (const [dr,dc] of DIRS[t]){
+      let y = r+dr, x = c+dc;
+      while (y >= 0 && y < 8 && x >= 0 && x < 8){
+        const q = b[y*8+x];
+        if (q && side(q) === turn) break;
+        out.push([i, y*8+x]);
+        if (q || !slide) break;
+        y += dr; x += dc;
+      }
+    }
+  }
+  return out;
+}
+
+function apply(b, [from,to], promo){
+  const n = b.slice();
+  let p = n[from];
+  if (p.toLowerCase() === "p" && (to < 8 || to > 55)) p = side(p) ? promo : promo.toUpperCase();
+  n[to] = p; n[from] = "";
+  return n;
+}
+
+function evaluate(b, turn){
+  let v = 0;
+  for (let i = 0; i < 64; i++){
+    const p = b[i];
+    if (!p) continue;
+    const t = p.toLowerCase(), r = i >> 3, c = i & 7;
+    let s = VAL[t];
+    if (t === "p") s += (side(p) ? r-1 : 6-r) * 8;
+    else if (t !== "k") s += 20 - 4*(Math.abs(3.5-r) + Math.abs(3.5-c));
+    v += side(p) === turn ? s : -s;
+  }
+  return v;
+}
+
+const order = (b, list) => list.sort((x,y) => (b[y[1]] ? VAL[b[y[1]].toLowerCase()] : 0) - (b[x[1]] ? VAL[b[x[1]].toLowerCase()] : 0));
+
+function search(b, turn, depth, alpha, beta){
+  let list = moves(b, turn);
+  if (depth <= 0){
+    const stand = evaluate(b, turn);
+    if (stand >= beta || depth < -3) return stand;
+    alpha = Math.max(alpha, stand);
+    list = list.filter(m => b[m[1]]);
+  }
+  for (const m of order(b, list)){
+    const hit = b[m[1]].toLowerCase();
+    const v = hit === "k" ? 100000 + depth : -search(apply(b, m, "q"), 1-turn, depth-1, -beta, -alpha);
+    if (v >= beta) return v;
+    alpha = Math.max(alpha, v);
+  }
+  return alpha;
+}
+
+function bestMove(b, turn, depth){
+  let best, top = -Infinity;
+  for (const m of order(b, moves(b, turn))){
+    const hit = b[m[1]].toLowerCase();
+    const v = hit === "k" ? 1e6 : -search(apply(b, m, "q"), 1-turn, depth-1, -Infinity, -top + 15) + Math.random()*10;
+    if (v > top){ top = v; best = m; }
+  }
+  return best;
+}
+
+const key = () => S.b.map(p => p || ".").join("") + S.turn;
+
+function play(m, promo){
+  past.push(S);
+  const piece = S.b[m[0]], target = S.b[m[1]];
+  S = {b:apply(S.b, m, promo), turn:1-S.turn, last:m, over:"", quiet:(target || piece.toLowerCase() === "p") ? 0 : S.quiet+1,
+       lost:target ? S.lost.concat(target) : S.lost, seen:{...S.seen}};
+  S.seen[key()] = (S.seen[key()] || 0) + 1;
+  if (target.toLowerCase() === "k") S.over = side(target) ? "You captured the Core. Humanity keeps its mind." : "The AI captured the Brain. The machine rules.";
+  else if (S.seen[key()] >= 3 || S.quiet >= 100 || !moves(S.b, S.turn).length) S.over = "Draw. Neither mind gives way.";
+  sel = null;
+  draw();
+}
+
+const aiTurn = () => $("mode").value === "ai" && S.turn === 1 && !S.over;
+
+function think(){
+  if (!aiTurn()) return;
+  const state = S;
+  setTimeout(() => { if (S === state && aiTurn()) play(bestMove(S.b, 1, +$("level").value), "q"); }, 300);
+}
+
+function click(i){
+  if (S.over || aiTurn()) return;
+  if (sel !== null && moves(S.b, S.turn).some(m => m[0] === sel && m[1] === i)){
+    play([sel,i], $("promo").value);
+    think();
+    return;
+  }
+  sel = S.b[i] && side(S.b[i]) === S.turn ? i : null;
+  draw();
+}
+
+const name = p => NAMES[p.toLowerCase()][side(p)];
+const icon = p => `<svg viewBox="-3 -3 30 30" class="${side(p) ? "m" : "h"}" aria-hidden="true"><path d="${ICONS[p]}"/></svg>`;
+
+function draw(){
+  const go = sel === null ? [] : moves(S.b, S.turn).filter(m => m[0] === sel).map(m => m[1]);
+  $("board").innerHTML = "";
+  S.b.forEach((p,i) => {
+    const e = document.createElement("button");
+    e.className = "sq" + (((i>>3) + i) % 2 ? " d" : "") + (i === sel ? " sel" : "") + (go.includes(i) ? " go" : "") + (S.last && S.last.includes(i) ? " last" : "");
+    e.setAttribute("aria-label", "abcdefgh"[i&7] + (8-(i>>3)) + (p ? " " + name(p) : ""));
+    if (p){ e.innerHTML = icon(p); e.title = name(p); }
+    e.onclick = () => click(i);
+    $("board").appendChild(e);
+  });
+  $("status").textContent = S.over || (aiTurn() ? "The machine is thinking…" : (S.turn ? "AI" : "Humanity") + " to move") + (sel === null ? "" : " · " + name(S.b[sel]));
+  $("lost").textContent = "Humans lost: " + (S.lost.filter(p => !side(p)).map(name).join(", ") || "nothing") + ". AI lost: " + (S.lost.filter(side).map(name).join(", ") || "nothing") + ".";
+}
+
+function reset(){
+  const back = "rnbqkbnr";
+  S = {b:[...back, ..."p".repeat(8), ...Array(32).fill(""), ..."P".repeat(8), ...back.toUpperCase()], turn:0, last:null, over:"", quiet:0, lost:[], seen:{}};
+  past = []; sel = null;
+  draw();
+}
+
+Object.keys(NAMES).forEach(t => $("legend").insertAdjacentHTML("beforeend", `<tr><td>${NAMES[t][2]}</td><td>${NAMES[t][0]}</td><td>${NAMES[t][1]}</td></tr>`));
+$("reset").onclick = reset;
+$("undo").onclick = () => {
+  if (!past.length) return;
+  S = past.pop();
+  if ($("mode").value === "ai" && S.turn === 1 && past.length) S = past.pop();
+  sel = null; draw();
+};
+$("mode").onchange = () => { sel = null; draw(); think(); };
+reset();
+</script>
+</body>
+</html>
