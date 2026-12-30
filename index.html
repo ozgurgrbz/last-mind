@@ -27,6 +27,11 @@ select,.btn{font:inherit;padding:.45rem .7rem;border:1px solid var(--soft);borde
 table{width:100%;border-collapse:collapse}
 td,th{text-align:left;padding:.3rem;border-bottom:1px solid var(--b)}
 th:nth-child(2){color:var(--human)}th:nth-child(3){color:var(--ai)}
+.overlay{position:fixed;inset:0;background:#0009;display:grid;place-items:center;padding:1rem;z-index:5}
+.overlay[hidden]{display:none}
+.card{background:var(--bg);border:2px solid var(--ink);border-radius:.8rem;padding:1.2rem;max-width:22rem;text-align:center}
+.card .btn{margin:.3rem}
+#log{max-height:10rem;overflow:auto;border:1px solid var(--b);border-radius:.4rem;padding:.5rem .5rem .5rem 3rem}
 </style>
 </head>
 <body>
@@ -37,18 +42,21 @@ th:nth-child(2){color:var(--human)}th:nth-child(3){color:var(--ai)}
 <div id="board"></div>
 <div class="row">
   <select id="mode" aria-label="Opponent"><option value="ai">Play the AI</option><option value="two">Two players</option></select>
-  <select id="level" aria-label="AI level"><option value="1">Easy</option><option value="2" selected>Medium</option><option value="4">Hard</option></select>
-  <select id="promo" aria-label="Evolve into"><option value="q">Evolve: Heart / Reactor</option><option value="r">Evolve: Arm / Claw</option><option value="b">Evolve: Eye / Camera</option><option value="n">Evolve: Leg / Drone</option></select>
+  <select id="level" aria-label="AI level"><option value="1">Easy</option><option value="2" selected>Medium</option><option value="3">Hard</option></select>
   <button class="btn" id="undo">Undo</button><button class="btn" id="reset">New game</button>
 </div>
 <p id="lost"></p>
+<h2>Moves</h2>
+<ol id="log"></ol>
+<div class="overlay" id="ask" hidden><div class="card" role="dialog" aria-label="Evolve"><h2>Evolve into…</h2><div id="choices"></div></div></div>
+<div class="overlay" id="end" hidden><div class="card" role="dialog" aria-label="Result"><h2 id="endTitle"></h2><p id="endText"></p><button class="btn" id="again">New game</button><button class="btn" id="see">View board</button></div></div>
 <h2>The pieces</h2>
 <table id="legend"><tr><th>Moves like</th><th>Human (White)</th><th>AI (Black)</th></tr></table>
 <h2>Rules</h2>
 <ul>
 <li>Pieces move as in chess. Humans move first.</li>
-<li>Win by <b>capturing</b> the Brain or Core. There is no check or checkmate, and no warning.</li>
-<li>A Cell or Bot reaching the far side evolves into the piece you chose.</li>
+<li>Win by <b>capturing</b> the Brain or Core. There is no check or checkmate, and no warning. A threatened Brain is like a king in check that nobody announces: spot it yourself.</li>
+<li>A Cell or Bot reaching the far side evolves at once into the piece you choose.</li>
 <li>No castling or en passant.</li>
 <li>Draws: the same position three times, 50 moves each without a capture or Cell/Bot move, or no legal move.</li>
 </ul>
@@ -86,11 +94,12 @@ function moves(b, turn){
     if (t === "p"){
       const f = turn ? 1 : -1, y = r + f;
       if (y < 0 || y > 7) continue;
+      const add = to => { if (to < 8 || to > 55) for (const e of "qrbn") out.push([i, to, e]); else out.push([i, to]); };
       if (!b[y*8+c]){
-        out.push([i, y*8+c]);
+        add(y*8+c);
         if (r === (turn ? 1 : 6) && !b[(y+f)*8+c]) out.push([i, (y+f)*8+c]);
       }
-      for (const x of [c-1, c+1]) if (x >= 0 && x < 8 && b[y*8+x] && side(b[y*8+x]) !== turn) out.push([i, y*8+x]);
+      for (const x of [c-1, c+1]) if (x >= 0 && x < 8 && b[y*8+x] && side(b[y*8+x]) !== turn) add(y*8+x);
       continue;
     }
     const slide = "qrb".includes(t);
@@ -108,10 +117,10 @@ function moves(b, turn){
   return out;
 }
 
-function apply(b, [from,to], promo){
+function apply(b, [from,to,evolve]){
   const n = b.slice();
   let p = n[from];
-  if (p.toLowerCase() === "p" && (to < 8 || to > 55)) p = side(p) ? promo : promo.toUpperCase();
+  if (evolve) p = side(p) ? evolve : evolve.toUpperCase();
   n[to] = p; n[from] = "";
   return n;
 }
@@ -130,66 +139,107 @@ function evaluate(b, turn){
   return v;
 }
 
-const order = (b, list) => list.sort((x,y) => (b[y[1]] ? VAL[b[y[1]].toLowerCase()] : 0) - (b[x[1]] ? VAL[b[x[1]].toLowerCase()] : 0));
+const key = (b, turn) => b.map(p => p || ".").join("") + turn;
+const val = p => p ? VAL[p.toLowerCase()] : 0;
+const STOP = {};
+let deadline = Infinity, killers = [];
 
-function search(b, turn, depth, alpha, beta){
+function order(b, list, ply){
+  const rank = m => (b[m[1]] ? 10*val(b[m[1]]) - val(b[m[0]])/100 + 1000 : 0) + (m[2] ? VAL[m[2]] : 0) + (killers[ply] === m.join() ? 500 : 0);
+  return list.map(m => [rank(m), m]).sort((x,y) => y[0]-x[0]).map(x => x[1]);
+}
+
+function search(b, turn, depth, alpha, beta, ply){
+  if (Date.now() > deadline) throw STOP;
   let list = moves(b, turn);
+  if (!list.length) return 0; // no legal move is a draw
   if (depth <= 0){
     const stand = evaluate(b, turn);
-    if (stand >= beta || depth < -3) return stand;
+    if (stand >= beta || depth <= -4) return stand;
     alpha = Math.max(alpha, stand);
-    list = list.filter(m => b[m[1]]);
+    list = list.filter(m => b[m[1]] || m[2]);
   }
-  for (const m of order(b, list)){
-    const hit = b[m[1]].toLowerCase();
-    const v = hit === "k" ? 100000 + depth : -search(apply(b, m, "q"), 1-turn, depth-1, -beta, -alpha);
-    if (v >= beta) return v;
+  for (const m of order(b, list, ply)){
+    const hit = b[m[1]];
+    const v = hit.toLowerCase() === "k" ? 100000 - ply : -search(apply(b, m), 1-turn, depth-1, -beta, -alpha, ply+1);
+    if (v >= beta){ if (!hit) killers[ply] = m.join(); return v; }
     alpha = Math.max(alpha, v);
   }
   return alpha;
 }
 
-function bestMove(b, turn, depth){
-  let best, top = -Infinity;
-  for (const m of order(b, moves(b, turn))){
-    const hit = b[m[1]].toLowerCase();
-    const v = hit === "k" ? 1e6 : -search(apply(b, m, "q"), 1-turn, depth-1, -Infinity, -top + 15) + Math.random()*10;
-    if (v > top){ top = v; best = m; }
+// Search one level deeper each pass until the depth or time limit is reached
+function bestMove(b, turn, maxDepth, ms, noise, seen = {}){
+  let list = order(b, moves(b, turn), 0), best = list[0];
+  const mate = list.find(m => b[m[1]].toLowerCase() === "k");
+  if (mate) return mate;
+  const stopAt = Date.now() + ms;
+  killers = [];
+  for (let d = 1; d <= maxDepth; d++){
+    deadline = d === 1 ? Infinity : stopAt;
+    let top = -Infinity, pick = null;
+    try {
+      for (const m of list){
+        const next = apply(b, m);
+        const v = ((seen[key(next, 1-turn)] || 0) >= 2 ? 0 : -search(next, 1-turn, d-1, -Infinity, -(top - noise), 1)) + Math.random()*noise;
+        if (v > top){ top = v; pick = m; }
+      }
+    } catch (e){ if (e !== STOP) throw e; break; }
+    best = pick;
+    list = [best, ...list.filter(m => m !== best)];
   }
+  deadline = Infinity;
   return best;
 }
 
-const key = () => S.b.map(p => p || ".").join("") + S.turn;
+const square = i => "abcdefgh"[i&7] + (8-(i>>3));
 
-function play(m, promo){
+function play(m){
   past.push(S);
-  const piece = S.b[m[0]], target = S.b[m[1]];
-  S = {b:apply(S.b, m, promo), turn:1-S.turn, last:m, over:"", quiet:(target || piece.toLowerCase() === "p") ? 0 : S.quiet+1,
-       lost:target ? S.lost.concat(target) : S.lost, seen:{...S.seen}};
-  S.seen[key()] = (S.seen[key()] || 0) + 1;
-  if (target.toLowerCase() === "k") S.over = side(target) ? "You captured the Core. Humanity keeps its mind." : "The AI captured the Brain. The machine rules.";
-  else if (S.seen[key()] >= 3 || S.quiet >= 100 || !moves(S.b, S.turn).length) S.over = "Draw. Neither mind gives way.";
+  const piece = S.b[m[0]], target = S.b[m[1]], turn = 1-S.turn;
+  const entry = name(piece) + " " + square(m[0]) + (target ? "×" : "–") + square(m[1]) + (m[2] ? " → " + NAMES[m[2]][S.turn] : "");
+  S = {b:apply(S.b, m), turn, last:m, over:"", title:"", quiet:(target || piece.toLowerCase() === "p") ? 0 : S.quiet+1,
+       lost:target ? S.lost.concat(target) : S.lost, seen:{...S.seen}, log:S.log.concat(entry)};
+  const k = key(S.b, S.turn);
+  S.seen[k] = (S.seen[k] || 0) + 1;
+  const end = (title, over) => { S.title = title; S.over = over; };
+  if (target.toLowerCase() === "k") side(target) ? end("Humanity wins", "You captured the Core. Humanity keeps its mind.") : end("The machine wins", "The AI captured the Brain. The machine rules.");
+  else if (S.seen[k] >= 3) end("Draw", "The same position appeared three times.");
+  else if (S.quiet >= 100) end("Draw", "50 moves each without a capture or a Cell or Bot move.");
+  else if (!moves(S.b, S.turn).length) end("Draw", "There is no legal move.");
   sel = null;
   draw();
 }
 
 const aiTurn = () => $("mode").value === "ai" && S.turn === 1 && !S.over;
+// depth, time limit in ms, randomness
+const LEVELS = {1:[1,500,80], 2:[3,1500,10], 3:[8,2500,4]};
 
 function think(){
   if (!aiTurn()) return;
   const state = S;
-  setTimeout(() => { if (S === state && aiTurn()) play(bestMove(S.b, 1, +$("level").value), "q"); }, 300);
+  setTimeout(() => { if (S === state && aiTurn()) play(bestMove(S.b, 1, ...LEVELS[$("level").value], S.seen)); }, 100);
 }
 
 function click(i){
-  if (S.over || aiTurn()) return;
-  if (sel !== null && moves(S.b, S.turn).some(m => m[0] === sel && m[1] === i)){
-    play([sel,i], $("promo").value);
-    think();
-    return;
-  }
+  if (S.over || aiTurn() || !$("ask").hidden) return;
+  const found = sel === null ? [] : moves(S.b, S.turn).filter(m => m[0] === sel && m[1] === i);
+  if (found.length > 1) return choose(found);
+  if (found.length){ play(found[0]); think(); return; }
   sel = S.b[i] && side(S.b[i]) === S.turn ? i : null;
   draw();
+}
+
+function choose(options){
+  $("choices").innerHTML = "";
+  for (const m of options){
+    const e = document.createElement("button");
+    e.className = "btn";
+    e.textContent = NAMES[m[2]][S.turn];
+    e.onclick = () => { $("ask").hidden = true; play(m); think(); };
+    $("choices").appendChild(e);
+  }
+  $("ask").hidden = false;
 }
 
 const name = p => NAMES[p.toLowerCase()][side(p)];
@@ -207,25 +257,39 @@ function draw(){
     $("board").appendChild(e);
   });
   $("status").textContent = S.over || (aiTurn() ? "The machine is thinking…" : (S.turn ? "AI" : "Humanity") + " to move") + (sel === null ? "" : " · " + name(S.b[sel]));
+  $("log").innerHTML = "";
+  for (let i = 0; i < S.log.length; i += 2){
+    const li = document.createElement("li");
+    li.textContent = S.log[i] + (S.log[i+1] ? "  |  " + S.log[i+1] : "");
+    $("log").appendChild(li);
+  }
+  $("log").scrollTop = $("log").scrollHeight;
+  $("end").hidden = !S.over;
+  $("endTitle").textContent = S.title;
+  $("endText").textContent = S.over + " (" + Math.ceil(S.log.length/2) + " moves)";
   $("lost").textContent = "Humans lost: " + (S.lost.filter(p => !side(p)).map(name).join(", ") || "nothing") + ". AI lost: " + (S.lost.filter(side).map(name).join(", ") || "nothing") + ".";
 }
 
 function reset(){
   const back = "rnbqkbnr";
-  S = {b:[...back, ..."p".repeat(8), ...Array(32).fill(""), ..."P".repeat(8), ...back.toUpperCase()], turn:0, last:null, over:"", quiet:0, lost:[], seen:{}};
+  S = {b:[...back, ..."p".repeat(8), ...Array(32).fill(""), ..."P".repeat(8), ...back.toUpperCase()], turn:0, last:null, over:"", title:"", quiet:0, lost:[], seen:{}, log:[]};
+  S.seen[key(S.b, 0)] = 1;
   past = []; sel = null;
+  $("ask").hidden = true;
   draw();
 }
 
 Object.keys(NAMES).forEach(t => $("legend").insertAdjacentHTML("beforeend", `<tr><td>${NAMES[t][2]}</td><td>${NAMES[t][0]}</td><td>${NAMES[t][1]}</td></tr>`));
 $("reset").onclick = reset;
+$("again").onclick = reset;
+$("see").onclick = () => $("end").hidden = true;
 $("undo").onclick = () => {
   if (!past.length) return;
   S = past.pop();
   if ($("mode").value === "ai" && S.turn === 1 && past.length) S = past.pop();
-  sel = null; draw();
+  sel = null; $("ask").hidden = true; draw();
 };
-$("mode").onchange = () => { sel = null; draw(); think(); };
+$("mode").onchange = reset;
 reset();
 </script>
 </body>
